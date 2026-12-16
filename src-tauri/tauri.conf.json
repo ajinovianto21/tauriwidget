@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GhostLyrics",
+  "version": "1.0.0",
+  "identifier": "com.ghostlyrics.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "GhostLyrics",
+        "width": 720,
+        "height": 160,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "shadow": false,
+        "skipTaskbar": true,
+        "resizable": false,
+        "maximizable": false,
+        "minWidth": 360,
+        "minHeight": 110,
+        "visible": true
+      },
+      {
+        "label": "mini-player",
+        "title": "GhostLyrics Mini Player",
+        "url": "/?view=mini-player",
+        "width": 580,
+        "height": 76,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "shadow": false,
+        "skipTaskbar": true,
+        "resizable": true,
+        "maximizable": false,
+        "minWidth": 420,
+        "minHeight": 72,
+        "maxHeight": 78,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}
