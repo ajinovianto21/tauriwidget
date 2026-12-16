@@ -1,0 +1,61 @@
+.mascot {
+  display: block;
+  flex: none;
+  pointer-events: none;
+  max-width: 100%;
+  aspect-ratio: 1;
+  position: relative;
+}
+.island .mascot svg {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 82%;
+}
+.mascot[data-mood="music"] { --glow: var(--accent-music); }
+.mascot[data-mood="stretch"] { --glow: var(--accent-stand); }
+.mascot[data-mood="thirsty"] { --glow: var(--accent-water); }
+.mascot[data-mood="notes"] { --glow: #fbbf24; }
+.mascot[data-mood="sleep"] { --glow: var(--accent-paused); }
+
+.mascot[data-accent="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -12%;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--glow, #fff) 16%, transparent), transparent 71%);
+}
+.island .pill:has(.art) { gap: 6px; }
+.island .reminder:has(.mascot) {
+  padding-left: 8px;
+  gap: 4px;
+}
+.mascot-blink { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mascot svg { animation: mascot-breathe 4.6s ease-in-out infinite; }
+  .mascot[data-mood="music"] svg { animation: mascot-nod 1.65s ease-in-out infinite; }
+  .mascot:is([data-mood="stretch"], [data-mood="thirsty"]) svg {
+    animation: mascot-lift 3.6s ease-in-out infinite;
+  }
+  .mascot[data-mood="notes"] svg { animation: mascot-write 3.6s ease-in-out infinite; }
+  .mascot-blink { animation: mascot-blink 5.4s ease-in-out infinite; }
+}
+@keyframes mascot-breathe {
+  50% { transform: translateY(-1.4%); }
+}
+@keyframes mascot-nod {
+  0%, 100% { transform: rotate(-2deg); }
+  25%, 75% { transform: translateY(1%); }
+  50% { transform: rotate(2deg); }
+}
+@keyframes mascot-lift {
+  0%, 30%, 100% { transform: none; }
+  14% { transform: translateY(-3%); }
+}
+@keyframes mascot-blink {
+  0%, 60%, 64%, 100% { opacity: 0; }
+  61%, 63% { opacity: 1; }
+}
+@keyframes mascot-write {
+  0%, 28%, 100% { transform: none; }
+  12%, 42% { transform: rotate(1.3deg) translateY(1%); }
+}

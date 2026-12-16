@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub struct TrayHandles {
     pub now_playing: MenuItem<tauri::Wry>,
@@ -24,16 +24,24 @@ impl TrayHandles {
     pub fn sync_config(&self, config: &AppConfig, is_unlocked: bool) {
         let _ = self.unlock_mode.set_checked(is_unlocked);
         let _ = self.show_overlay.set_checked(config.overlay_visible);
-        let _ = self.show_mini_player.set_checked(config.mini_player_visible);
+        let _ = self
+            .show_mini_player
+            .set_checked(config.mini_player_visible);
         let _ = self
             .mode_one_line
             .set_checked(config.display_mode == DisplayMode::OneLine);
         let _ = self
             .mode_two_line
             .set_checked(config.display_mode == DisplayMode::TwoLine);
-        let _ = self.font_small.set_checked(config.font_size == FontSize::Small);
-        let _ = self.font_medium.set_checked(config.font_size == FontSize::Medium);
-        let _ = self.font_large.set_checked(config.font_size == FontSize::Large);
+        let _ = self
+            .font_small
+            .set_checked(config.font_size == FontSize::Small);
+        let _ = self
+            .font_medium
+            .set_checked(config.font_size == FontSize::Medium);
+        let _ = self
+            .font_large
+            .set_checked(config.font_size == FontSize::Large);
         let _ = self.auto_hide.set_checked(config.auto_hide_fullscreen);
         let _ = self.romanize_korean.set_checked(config.romanize_korean);
     }
@@ -69,7 +77,8 @@ pub fn build_tray(
 ) -> Result<TrayHandles, tauri::Error> {
     let cfg = config.lock().map(|c| c.clone()).unwrap_or_default();
 
-    let now_playing = MenuItem::with_id(app, "now_playing", "Now Playing: Idle", false, None::<&str>)?;
+    let now_playing =
+        MenuItem::with_id(app, "now_playing", "Now Playing: Idle", false, None::<&str>)?;
     let play_pause = MenuItem::with_id(app, "play_pause", "Play / Pause", true, None::<&str>)?;
     let next_track = MenuItem::with_id(app, "next_track", "Next Track", true, None::<&str>)?;
     let prev_track = MenuItem::with_id(app, "prev_track", "Previous Track", true, None::<&str>)?;
@@ -93,7 +102,7 @@ pub fn build_tray(
     let show_mini_player = CheckMenuItem::with_id(
         app,
         "show_mini_player",
-        "Show Mini Player (Ctrl+Alt+P)",
+        "Show Widget (Ctrl+Alt+P)",
         true,
         cfg.mini_player_visible,
         None::<&str>,
@@ -115,12 +124,8 @@ pub fn build_tray(
         cfg.display_mode == DisplayMode::TwoLine,
         None::<&str>,
     )?;
-    let display_submenu = Submenu::with_items(
-        app,
-        "Display Mode",
-        true,
-        &[&mode_one_line, &mode_two_line],
-    )?;
+    let display_submenu =
+        Submenu::with_items(app, "Display Mode", true, &[&mode_one_line, &mode_two_line])?;
 
     let font_small = CheckMenuItem::with_id(
         app,
@@ -180,13 +185,28 @@ pub fn build_tray(
         None::<&str>,
     )?;
 
-    let reset_pos = MenuItem::with_id(
+    let center = MenuItem::with_id(
         app,
-        "reset_pos",
-        "Reset Position to Bottom-Center",
+        "center_widget",
+        "Center Widget at Top",
         true,
         None::<&str>,
     )?;
+    let reset_pos = MenuItem::with_id(
+        app,
+        "reset_pos",
+        "Reset Lyrics to Bottom-Center",
+        true,
+        None::<&str>,
+    )?;
+    let reminders = MenuItem::with_id(
+        app,
+        "reminders",
+        "Pause / Resume Reminders",
+        true,
+        None::<&str>,
+    )?;
+    let settings = MenuItem::with_id(app, "settings", "Widget Settings", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -203,12 +223,15 @@ pub fn build_tray(
             &unlock_mode,
             &show_overlay,
             &show_mini_player,
+            &reminders,
+            &settings,
             &display_submenu,
             &font_submenu,
             &offset_submenu,
             &romanize_korean,
             &auto_hide,
             &sep2,
+            &center,
             &reset_pos,
             &quit,
         ],
@@ -272,12 +295,28 @@ pub fn build_tray(
                 "romanize_korean" => {
                     crate::toggle_romanize_korean(app);
                 }
+                "center_widget" => {
+                    if let Some(mini) = app.get_webview_window("mini-player") {
+                        let _ = crate::widget::center_at_top(&mini);
+                    }
+                }
                 "reset_pos" => {
                     crate::reset_window_position(app);
                 }
+                "settings" => {
+                    show_widget(app);
+                    let _ = app.emit_to("mini-player", "widget-settings", ());
+                }
+                "reminders" => {
+                    let _ = app.emit_to("mini-player", "widget-pause", ());
+                }
                 "quit" => {
-                    crate::save_all_positions(app);
-                    app.exit(0);
+                    let _ = app.emit_to("mini-player", "widget-quit", ());
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        handle.exit(0);
+                    });
                 }
                 _ => {}
             }
@@ -289,23 +328,7 @@ pub fn build_tray(
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(state) = app.try_state::<crate::AppState>() {
-                    if let Ok(cfg) = state.config.lock() {
-                        if cfg.overlay_visible {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_always_on_top(true);
-                            }
-                        }
-                        if cfg.mini_player_visible {
-                            if let Some(mini) = app.get_webview_window("mini-player") {
-                                let _ = mini.show();
-                                let _ = mini.set_always_on_top(true);
-                            }
-                        }
-                    }
-                }
+                show_widget(tray.app_handle());
             }
         })
         .build(app)?;
@@ -323,4 +346,18 @@ pub fn build_tray(
         auto_hide,
         romanize_korean,
     })
+}
+
+fn show_widget(app: &AppHandle) {
+    let visible = app
+        .state::<crate::AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .mini_player_visible;
+    if !visible {
+        crate::toggle_mini_player(app);
+    } else if let Some(mini) = app.get_webview_window("mini-player") {
+        let _ = mini.show();
+    }
 }

@@ -1,8 +1,10 @@
 mod config;
+mod desktop;
 mod fullscreen;
 mod lyrics;
 mod smtc;
 mod tray;
+mod widget;
 
 use config::{load_config, save_config, AppConfig, DisplayMode, FontSize};
 use lyrics::LyricsResult;
@@ -230,29 +232,6 @@ pub fn toggle_romanize_korean(app: &AppHandle) {
     sync_tray_state(app);
 }
 
-fn position_mini_top_center(window: &tauri::WebviewWindow) {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-
-    if let Some(mon) = monitor {
-        let mon_pos = mon.position();
-        let mon_size = mon.size();
-        let scale = mon.scale_factor();
-        let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-            width: (580.0 * scale) as u32,
-            height: (76.0 * scale) as u32,
-        });
-
-        let x = mon_pos.x + (mon_size.width as i32 - win_size.width as i32) / 2;
-        let top_margin = (16.0 * scale) as i32;
-        let y = mon_pos.y + top_margin;
-        let _ = window.set_position(Position::Physical(PhysicalPosition { x, y }));
-    }
-}
-
 pub fn toggle_mini_player(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -272,7 +251,6 @@ pub fn toggle_mini_player(app: &AppHandle) {
 
     if visible {
         let _ = mini.show();
-        let _ = mini.set_always_on_top(true);
     } else {
         let _ = mini.hide();
     }
@@ -363,33 +341,6 @@ fn system_volume_step(direction: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn close_mini_player(app: AppHandle, state: State<AppState>) {
-    if let Some(mini) = app.get_webview_window("mini-player") {
-        if let Ok(mut cfg) = state.config.lock() {
-            if let Ok(pos) = mini.outer_position() {
-                if is_position_on_screen(&mini, pos.x, pos.y) {
-                    cfg.mini_x = Some(pos.x);
-                    cfg.mini_y = Some(pos.y);
-                }
-            }
-            if let Ok(size) = mini.outer_size() {
-                if size.width >= 360 && size.height >= 50 && size.height <= 120 {
-                    cfg.mini_width = Some(size.width);
-                    cfg.mini_height = Some(size.height);
-                }
-            }
-        }
-        let _ = mini.hide();
-    }
-    if let Ok(mut cfg) = state.config.lock() {
-        cfg.mini_player_visible = false;
-        let _ = save_config(&app, &cfg);
-        let _ = app.emit("config-update", &*cfg);
-    }
-    sync_tray_state(&app);
-}
-
-#[tauri::command]
 fn toggle_overlay_cmd(app: AppHandle) {
     toggle_overlay_visibility(&app);
 }
@@ -397,50 +348,6 @@ fn toggle_overlay_cmd(app: AppHandle) {
 #[tauri::command]
 fn toggle_unlock_mode_cmd(app: AppHandle) {
     toggle_unlock_mode(&app);
-}
-
-#[tauri::command]
-fn save_mini_player_position(app: AppHandle, state: State<AppState>) {
-    if let Some(mini) = app.get_webview_window("mini-player") {
-        if let Ok(mut cfg) = state.config.lock() {
-            if let Ok(pos) = mini.outer_position() {
-                if is_position_on_screen(&mini, pos.x, pos.y) {
-                    cfg.mini_x = Some(pos.x);
-                    cfg.mini_y = Some(pos.y);
-                }
-            }
-            if let Ok(size) = mini.outer_size() {
-                if size.width >= 360 && size.height >= 50 && size.height <= 120 {
-                    cfg.mini_width = Some(size.width);
-                    cfg.mini_height = Some(size.height);
-                }
-            }
-            let _ = save_config(&app, &cfg);
-        }
-    }
-}
-
-pub fn save_all_positions(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    if let Ok(mut cfg) = state.config.lock() {
-        if let Some(mini) = app.get_webview_window("mini-player") {
-            if let Ok(pos) = mini.outer_position() {
-                if is_position_on_screen(&mini, pos.x, pos.y) {
-                    cfg.mini_x = Some(pos.x);
-                    cfg.mini_y = Some(pos.y);
-                }
-            }
-            if let Ok(size) = mini.outer_size() {
-                if size.width >= 360 && size.height >= 50 && size.height <= 120 {
-                    cfg.mini_width = Some(size.width);
-                    cfg.mini_height = Some(size.height);
-                }
-            }
-        }
-        let _ = save_config(app, &cfg);
-    };
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -465,29 +372,15 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .on_window_event(|window, event| {
-            if window.label() == "mini-player" {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
                 let app = window.app_handle();
-                if let Some(state) = app.try_state::<AppState>() {
-                    match event {
-                        tauri::WindowEvent::Moved(pos) => {
-                            if pos.x > -10000 && pos.y > -10000 {
-                                if let Ok(mut cfg) = state.config.lock() {
-                                    cfg.mini_x = Some(pos.x);
-                                    cfg.mini_y = Some(pos.y);
-                                }
-                            }
-                        }
-                        tauri::WindowEvent::Resized(size) => {
-                            if size.width >= 360 && size.height >= 50 && size.height <= 120 {
-                                if let Ok(mut cfg) = state.config.lock() {
-                                    cfg.mini_width = Some(size.width);
-                                    cfg.mini_height = Some(size.height);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                if window.label() == "mini-player" {
+                    toggle_mini_player(app);
+                } else {
+                    toggle_overlay_visibility(app);
                 }
             }
         })
@@ -532,27 +425,14 @@ pub fn run() {
             }
 
             if let Some(mini) = app.get_webview_window("mini-player") {
-                let _ = mini.set_maximizable(false);
-                if let (Some(mw), Some(mh)) = (initial_config.mini_width, initial_config.mini_height) {
-                    if mw >= 360 && mh >= 50 && mh <= 120 {
-                        let _ = mini.set_size(Size::Physical(PhysicalSize {
-                            width: mw,
-                            height: mh,
-                        }));
-                    }
-                }
-                if let (Some(mx), Some(my)) = (initial_config.mini_x, initial_config.mini_y) {
-                    if is_position_on_screen(&mini, mx, my) {
-                        let _ = mini.set_position(Position::Physical(PhysicalPosition { x: mx, y: my }));
-                    } else {
-                        position_mini_top_center(&mini);
-                    }
-                } else {
-                    position_mini_top_center(&mini);
-                }
-
-                if !initial_config.mini_player_visible {
-                    let _ = mini.hide();
+                let store = widget::Store::open(&handle)?;
+                let saved = store.snapshot();
+                let win = &saved["window"];
+                widget::position_on_start(&mini, win)?;
+                mini.set_always_on_top(store.is_pinned())?;
+                app.manage(store);
+                if initial_config.mini_player_visible {
+                    mini.show()?;
                 }
             }
 
@@ -588,8 +468,11 @@ pub fn run() {
             system_volume_step,
             toggle_overlay_cmd,
             toggle_unlock_mode_cmd,
-            close_mini_player,
-            save_mini_player_position,
+            widget::load_widget,
+            widget::save_widget,
+            widget::set_startup,
+            widget::pin_widget,
+            widget::resize_widget,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GhostLyrics");

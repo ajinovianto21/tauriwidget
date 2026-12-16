@@ -14,6 +14,7 @@
       {
         "label": "main",
         "title": "GhostLyrics",
+        "focus": false,
         "width": 720,
         "height": 160,
         "transparent": true,
@@ -29,21 +30,20 @@
       },
       {
         "label": "mini-player",
-        "title": "GhostLyrics Mini Player",
+        "title": "GhostLyrics Widget",
+        "minimizable": false,
+        "focus": false,
         "url": "/?view=mini-player",
-        "width": 580,
-        "height": 76,
+        "width": 300,
+        "height": 40,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
         "shadow": false,
         "skipTaskbar": true,
-        "resizable": true,
+        "resizable": false,
         "maximizable": false,
-        "minWidth": 420,
-        "minHeight": 72,
-        "maxHeight": 78,
-        "visible": true
+        "visible": false
       }
     ],
     "security": {

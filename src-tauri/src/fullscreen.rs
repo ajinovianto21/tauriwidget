@@ -1,16 +1,37 @@
 use crate::config::AppConfig;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsWindowVisible,
-    SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WS_CAPTION, WS_EX_TOPMOST,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_CAPTION, WS_EX_TOPMOST,
 };
+
+#[derive(Clone, serde::Serialize)]
+struct WidgetTick {
+    fullscreen: bool,
+    afk: bool,
+}
+
+fn is_afk() -> bool {
+    const IDLE_MS: u32 = 5 * 60 * 1000;
+    let mut input = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // Both Windows timestamps wrap after ~49.7 days. Only send a boolean to the UI.
+    unsafe {
+        GetLastInputInfo(&mut input).as_bool()
+            && GetTickCount().wrapping_sub(input.dwTime) >= IDLE_MS
+    }
+}
 
 fn is_ignored_system_class(class_name: &str) -> bool {
     matches!(
@@ -27,10 +48,19 @@ fn is_ignored_system_class(class_name: &str) -> bool {
     )
 }
 
-fn ensure_topmost(window: &tauri::WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) {
-        let _ = window.show();
+fn restore_without_focus(window: &tauri::WebviewWindow) {
+    if let Ok(raw) = window.hwnd() {
+        unsafe {
+            let hwnd = HWND(raw.0);
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
     }
+}
+
+fn ensure_topmost(window: &tauri::WebviewWindow) {
+    restore_without_focus(window);
     if let Ok(raw) = window.hwnd() {
         let hwnd = HWND(raw.0);
         unsafe {
@@ -81,11 +111,6 @@ fn is_foreground_fullscreen(own_hwnd: HWND, mini_hwnd: Option<HWND>) -> bool {
         }
 
         let fg_monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        let own_monitor = MonitorFromWindow(own_hwnd, MONITOR_DEFAULTTONEAREST);
-        if fg_monitor != own_monitor {
-            return false;
-        }
-
         let mut fg_rect = RECT::default();
         if GetWindowRect(fg, &mut fg_rect).is_err() {
             return false;
@@ -115,74 +140,77 @@ pub fn start_fullscreen_monitor(
     is_unlocked: Arc<Mutex<bool>>,
 ) {
     std::thread::spawn(move || {
-        let mut hidden_by_fullscreen = false;
         let mut fullscreen_streak: u8 = 0;
+        let mut desktop = crate::desktop::DesktopLayer::default();
+        let mut deadline = Instant::now();
+        let mut hide_for_fullscreen = false;
 
         loop {
-            std::thread::sleep(Duration::from_millis(1000));
+            // The desktop can move above the widget after the Show Desktop animation.
+            // Recheck its stacking independently from the one-second wellness clock.
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(mini) = app.get_webview_window("mini-player") else {
+                continue;
+            };
+            let Ok(raw) = mini.hwnd() else {
+                continue;
+            };
+            let mini_hwnd = HWND(raw.0);
+            let store = app.state::<crate::widget::Store>();
+            let mini_visible = config
+                .lock()
+                .map(|c| c.mini_player_visible)
+                .unwrap_or(false);
+            desktop.sync(
+                mini_hwnd,
+                store.is_pinned(),
+                mini_visible && !hide_for_fullscreen,
+            );
+            if Instant::now() < deadline {
+                continue;
+            }
+            deadline += Duration::from_secs(1);
+            if deadline.elapsed() >= Duration::from_secs(1) {
+                deadline = Instant::now() + Duration::from_secs(1);
+            }
 
             let unlocked = is_unlocked.lock().map(|u| *u).unwrap_or(false);
-            let (auto_hide, overlay_visible, mini_visible) = match config.lock() {
-                Ok(c) => (
-                    c.auto_hide_fullscreen,
-                    c.overlay_visible,
-                    c.mini_player_visible,
-                ),
+            let (auto_hide, overlay_visible) = match config.lock() {
+                Ok(c) => (c.auto_hide_fullscreen, c.overlay_visible),
                 Err(_) => continue,
             };
 
             let Some(window) = app.get_webview_window("main") else {
                 continue;
             };
-            let mini_window = app.get_webview_window("mini-player");
-
-            if !auto_hide || unlocked {
-                fullscreen_streak = 0;
-                hidden_by_fullscreen = false;
-                if overlay_visible {
-                    ensure_topmost(&window);
-                }
-                if mini_visible {
-                    if let Some(ref mw) = mini_window {
-                        ensure_topmost(mw);
-                    }
-                }
-                continue;
-            }
 
             let Ok(raw_hwnd) = window.hwnd() else {
                 continue;
             };
             let own_hwnd = HWND(raw_hwnd.0);
-            let mini_hwnd = mini_window
-                .as_ref()
-                .and_then(|mw| mw.hwnd().ok())
-                .map(|h| HWND(h.0));
+            let fullscreen_active = is_foreground_fullscreen(own_hwnd, Some(mini_hwnd));
 
-            let fullscreen_active = is_foreground_fullscreen(own_hwnd, mini_hwnd);
-
-            if fullscreen_active {
-                fullscreen_streak = fullscreen_streak.saturating_add(1);
-                if fullscreen_streak >= 2 && !hidden_by_fullscreen {
-                    hidden_by_fullscreen = true;
-                    let _ = window.hide();
-                    if let Some(ref mw) = mini_window {
-                        let _ = mw.hide();
-                    }
-                }
+            // Wellness runs independently of the overlay's auto-hide preference.
+            let tick = WidgetTick {
+                fullscreen: fullscreen_active,
+                afk: is_afk(),
+            };
+            let _ = app.emit_to("mini-player", "widget-tick", tick);
+            fullscreen_streak = if fullscreen_active && auto_hide && !unlocked {
+                fullscreen_streak.saturating_add(1)
             } else {
-                fullscreen_streak = 0;
-                if hidden_by_fullscreen {
-                    hidden_by_fullscreen = false;
+                0
+            };
+            if fullscreen_streak >= 2 {
+                if window.is_visible().unwrap_or(false) {
+                    let _ = window.hide();
                 }
-                if overlay_visible {
-                    ensure_topmost(&window);
-                }
-                if mini_visible {
-                    if let Some(ref mw) = mini_window {
-                        ensure_topmost(mw);
-                    }
-                }
+            } else if overlay_visible {
+                ensure_topmost(&window);
+            }
+            hide_for_fullscreen = fullscreen_streak >= 2 && store.pause_fullscreen();
+            if hide_for_fullscreen && mini.is_visible().unwrap_or(false) {
+                let _ = mini.hide();
             }
         }
     });
